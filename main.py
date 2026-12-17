@@ -668,8 +668,17 @@ def demo_page(client_id: Optional[int] = None):
             document.getElementById('audioContainer').innerHTML = '';
             isMuted = false;
           }}
+                    async function startCall() {{
+            if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {{
+              const secureUrl = window.location.href.replace(/^http:/i, 'https:');
+              const reason = !window.isSecureContext
+                ? 'Microphone requires HTTPS. Open: ' + secureUrl
+                : 'Microphone API unavailable (likely an iframe without allow="microphone" or an in-app browser). Open directly in Chrome or Safari.';
+              setStatus('Mic blocked by browser context', 'error');
+              setDiag(reason + ' [protocol=' + window.location.protocol + ', secure=' + window.isSecureContext + ', iframe=' + (window.self !== window.top) + ']');
+              return;
+            }}
 
-          async function startCall() {{
             const clientId = document.getElementById('clientSelect').value;
             const name = document.getElementById('callerName').value || 'Guest';
             msgNodes.clear();
@@ -698,6 +707,75 @@ def demo_page(client_id: Optional[int] = None):
                   console.warn('Transcript stream error:', e);
                 }}
               }});
+
+              room.on(LivekitClient.RoomEvent.MediaDevicesError, (err) => {{
+                setDiag('Mic device error: ' + err.message);
+              }});
+
+              room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {{
+                if (track.kind === LivekitClient.Track.Kind.Audio) {{
+                  const el = track.attach();
+                  el.autoplay = true;
+                  document.getElementById('audioContainer').appendChild(el);
+                  setDiag('Agent audio connected — room: ' + data.room);
+                }}
+              }});
+
+              room.on(LivekitClient.RoomEvent.ActiveSpeakersChanged, (speakers) => {{
+                const agentSpeaking = speakers.some(s => s.identity !== localIdentity);
+                const userSpeaking = speakers.some(s => s.identity === localIdentity);
+                if (agentSpeaking) setStatus('AI is speaking...', 'speaking');
+                else if (userSpeaking) setStatus('Listening to you...', 'listening');
+                else setStatus(isMuted ? 'Mic muted' : 'Connected — speak now', isMuted ? '' : 'listening');
+              }});
+
+              room.on(LivekitClient.RoomEvent.Disconnected, () => {{
+                setStatus('Call ended — log & cost saved to /admin', '');
+                resetUI();
+              }});
+
+              await room.connect(data.url, data.token);
+              localIdentity = room.localParticipant.identity;
+              await room.startAudio();
+              await room.localParticipant.setMicrophoneEnabled(true, {{
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              }});
+              await startMicMeter();
+
+              callStart = Date.now();
+              document.getElementById('timer').textContent = '00:00';
+              timerId = setInterval(() => {{
+                document.getElementById('timer').textContent = formatTime(Math.floor((Date.now() - callStart) / 1000));
+              }}, 1000);
+
+              setStatus('Connected — speak now', 'listening');
+              setDiag('Mic active | Room: ' + data.room);
+              document.getElementById('startBtn').style.display = 'none';
+              document.getElementById('muteBtn').style.display = 'inline-block';
+              document.getElementById('stopBtn').style.display = 'inline-block';
+              document.getElementById('textTestRow').style.display = 'flex';
+
+              joinCheckId = setTimeout(() => {{
+                if (room && room.remoteParticipants.size === 0) {{
+                  setDiag('Warning: AI worker did not join after 6s — check Coolify Runtime Logs.');
+                }}
+              }}, 6000);
+            }} catch (err) {{
+              if (room) {{
+                try {{ await room.disconnect(); }} catch (_) {{}}
+                room = null;
+              }}
+              setStatus('Error: ' + err.message, 'error');
+              setDiag('Check HTTPS URL, mic permission, or browser console.');
+              resetUI();
+              console.error(err);
+            }}
+          }}
+
+
+                
 
               room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {{
                 if (track.kind === LivekitClient.Track.Kind.Audio) {{

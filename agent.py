@@ -27,7 +27,10 @@ GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "").strip()
 DEFAULT_VOICE = os.getenv("GEMINI_VOICE", "Aoede").strip()
 DEFAULT_LANGUAGE = os.getenv("GEMINI_LANGUAGE", "").strip()
 DEFAULT_PRONUNCIATION_NOTES = os.getenv("PRONUNCIATION_NOTES", "").strip()
+# Defaults off to avoid startup generate_reply timeout on Gemini Live; set to 1 to re-enable later
+ENABLE_AUTO_GREETING = os.getenv("ENABLE_AUTO_GREETING", "0").strip() == "1"
 
+# Paid-tier reference rates ($ per 1M tokens)
 RATE_TEXT_IN = 0.75
 RATE_AUDIO_IN = 3.00
 RATE_TEXT_OUT = 4.50
@@ -97,9 +100,15 @@ server = AgentServer()
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext):
+    caller_name_box: dict = {"name": "Guest"}
+    bg_tasks: set[asyncio.Task] = set()
+
     @ctx.room.on("participant_connected")
     def _on_participant(p):
-        logger.info("[ROOM] participant_connected identity=%s", getattr(p, "identity", "?"))
+        ident = getattr(p, "identity", "?")
+        if ident and ident != "?":
+            caller_name_box["name"] = ident
+        logger.info("[ROOM] participant_connected identity=%s", ident)
 
     @ctx.room.on("track_subscribed")
     def _on_track_sub(track, pub, participant):
@@ -113,14 +122,57 @@ async def entrypoint(ctx: JobContext):
 
     @ctx.room.on("track_muted")
     def _on_track_muted(participant, pub):
-        logger.info("[ROOM] track_muted from=%s kind=%s", getattr(participant, "identity", "?"), getattr(pub, "kind", "?"))
+        logger.info(
+            "[ROOM] track_muted from=%s kind=%s",
+            getattr(participant, "identity", "?"),
+            getattr(pub, "kind", "?"),
+        )
 
     @ctx.room.on("track_unmuted")
     def _on_track_unmuted(participant, pub):
-        logger.info("[ROOM] track_unmuted from=%s kind=%s", getattr(participant, "identity", "?"), getattr(pub, "kind", "?"))
+        logger.info(
+            "[ROOM] track_unmuted from=%s kind=%s",
+            getattr(participant, "identity", "?"),
+            getattr(pub, "kind", "?"),
+        )
 
     await ctx.connect()
     started_at = time.monotonic()
+
+    def _dump_tracks(tag: str):
+        found = 0
+        for p in ctx.room.remote_participants.values():
+            ident = getattr(p, "identity", "?")
+            if ident and caller_name_box["name"] == "Guest":
+                caller_name_box["name"] = ident
+            for pub in p.track_publications.values():
+                found += 1
+                logger.info(
+                    "[TRACK_CHECK %s] from=%s kind=%s subscribed=%s muted=%s",
+                    tag,
+                    ident,
+                    getattr(pub, "kind", "?"),
+                    getattr(pub, "subscribed", "?"),
+                    getattr(pub, "muted", "?"),
+                )
+        if found == 0:
+            logger.info("[TRACK_CHECK %s] no remote tracks found", tag)
+
+    _dump_tracks("join")
+
+    async def _delayed_dump():
+        try:
+            await asyncio.sleep(3)
+            _dump_tracks("3s")
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("[TRACK_CHECK 3s] failed")
+
+    task = asyncio.create_task(_delayed_dump())
+    bg_tasks.add(task)
+    task.add_done_callback(bg_tasks.discard)
+
     room_name = ctx.room.name or ""
     match = re.search(r"dv-client-(\d+)-", room_name)
     client_id = int(match.group(1)) if match else 0
@@ -167,14 +219,13 @@ async def entrypoint(ctx: JobContext):
 
     active_model_label = GEMINI_LIVE_MODEL or "plugin-default"
     logger.info(
-        "[CALL] room=%s client_id=%s biz=%r model=%s voice=%s lang=%s",
-        room_name, client_id, biz_name, active_model_label, voice, language or "auto",
+        "[CALL] room=%s client_id=%s biz=%r model=%s voice=%s lang=%s auto_greet=%s",
+        room_name, client_id, biz_name, active_model_label, voice, language or "auto", ENABLE_AUTO_GREETING,
     )
 
     session = AgentSession(llm=google.realtime.RealtimeModel(**model_kwargs))
     transcript_lines: list[str] = []
     usage_box: dict = {"usage": None}
-    caller_name_box: dict = {"name": "Guest"}
 
     @session.on("error")
     def _on_error(ev):
@@ -222,13 +273,10 @@ async def entrypoint(ctx: JobContext):
         pass
 
     async def _save_log():
+        for t in list(bg_tasks):
+            t.cancel()
         try:
             dur = int(time.monotonic() - started_at)
-            for p in ctx.room.remote_participants.values():
-                if p.identity:
-                    caller_name_box["name"] = p.identity
-                    break
-
             u_obj = usage_box["usage"] or getattr(session, "usage", None)
             in_text = in_cached = in_audio = out_text = out_audio = tot_in = tot_out = 0
             if u_obj is not None:
@@ -268,12 +316,16 @@ async def entrypoint(ctx: JobContext):
         agent=ClientAssistant(client_id=client_id, instructions=instructions),
     )
 
-    try:
-        await session.generate_reply(
-            instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
-        )
-    except Exception:
-        logger.exception("[GREETING] generate_reply failed — waiting for caller to speak instead")
+    if ENABLE_AUTO_GREETING:
+        await asyncio.sleep(1.0)
+        try:
+            await session.generate_reply(
+                instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
+            )
+        except Exception:
+            logger.exception("[GREETING] generate_reply failed — waiting for caller to speak instead")
+    else:
+        logger.info("[GREETING] Auto-greeting disabled — waiting for caller to speak first")
 
 
 if __name__ == "__main__":
