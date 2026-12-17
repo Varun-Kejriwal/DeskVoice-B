@@ -2,5 +2,9 @@ fastapi
 uvicorn[standard]
 psycopg2-binary
 livekit-api
+livekit-agents[google]>=1.4
+google-genai
+pypdf
+beautifulsoup4
 httpx
 python-multipart
