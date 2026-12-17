@@ -1,6 +1,8 @@
 import asyncio
+import logging
 import os
 import re
+import time
 
 from livekit.agents import (
     Agent,
@@ -15,9 +17,46 @@ from livekit.plugins import google
 
 import rag
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("deskvoice-agent")
+
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "").strip()
-GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Puck")
+DEFAULT_VOICE = os.getenv("GEMINI_VOICE", "Aoede").strip()
+DEFAULT_LANGUAGE = os.getenv("GEMINI_LANGUAGE", "").strip()
+DEFAULT_PRONUNCIATION_NOTES = os.getenv("PRONUNCIATION_NOTES", "").strip()
+
+# Paid-tier list rates ($ per 1M tokens) for gemini-live-1 / gemini-4-live / gemini-3.8-live (Dec 2026)
+RATE_TEXT_IN = 0.75
+RATE_AUDIO_IN = 3.00
+RATE_TEXT_OUT = 4.50
+RATE_AUDIO_OUT = 12.00
+
+
+def _estimate_llm_cost(
+    duration_sec: int,
+    in_text: int,
+    in_audio: int,
+    out_text: int,
+    out_audio: int,
+    total_in: int,
+    total_out: int,
+) -> float:
+    if in_text or in_audio or out_text or out_audio:
+        return (
+            (in_text * RATE_TEXT_IN)
+            + (in_audio * RATE_AUDIO_IN)
+            + (out_text * RATE_TEXT_OUT)
+            + (out_audio * RATE_AUDIO_OUT)
+        ) / 1_000_000.0
+    if total_in or total_out:
+        return ((total_in * RATE_AUDIO_IN) + (total_out * RATE_AUDIO_OUT)) / 1_000_000.0
+    # Fallback upper-range estimate if plugin omits token counters: $0.005/min in + 45% * $0.018/min out
+    mins = max(0.0, duration_sec / 60.0)
+    return mins * (0.005 + 0.45 * 0.018)
 
 
 class ClientAssistant(Agent):
@@ -27,16 +66,33 @@ class ClientAssistant(Agent):
 
     @function_tool()
     async def search_knowledge(self, context: RunContext, query: str) -> str:
-        """Search this business's knowledge base for prices, services, FAQs, or policies."""
+        """Search verified FAQs and business documents. Rewrite Hinglish questions into concise English keywords first."""
+        logger.info("[TOOL] search_knowledge client_id=%s query=%r", self.client_id, query)
         if not self.client_id:
             return "No client knowledge base attached."
         try:
-            hits = await asyncio.to_thread(rag.search_knowledge, self.client_id, query, 4)
+            res = await asyncio.to_thread(rag.search_hybrid, self.client_id, query, 4, 3, True, "voice")
         except Exception as e:
+            logger.exception("[TOOL] RAG lookup failed")
             return f"Knowledge lookup error: {e}"
-        if not hits:
+
+        parts = []
+        for f in res["faqs"]:
+            parts.append(f"[VERIFIED FAQ — prioritize this] Q: {f['question']} | A: {f['answer']}")
+        for c in res["chunks"]:
+            parts.append(c["content"])
+
+        if not parts:
+            logger.info("[TOOL] No hits for query=%r", query)
             return "No matching information found in the knowledge base. Do not invent facts."
-        return "\n---\n".join(h["content"] for h in hits)
+
+        logger.info(
+            "[TOOL] Returned %d FAQs + %d chunks (best_cos=%s)",
+            len(res["faqs"]),
+            len(res["chunks"]),
+            res["best_score"],
+        )
+        return "\n---\n".join(parts)
 
 
 server = AgentServer()
@@ -45,8 +101,9 @@ server = AgentServer()
 @server.rtc_session()
 async def entrypoint(ctx: JobContext):
     await ctx.connect()
-
-    match = re.search(r"dv-client-(\d+)-", ctx.room.name or "")
+    started_at = time.monotonic()
+    room_name = ctx.room.name or ""
+    match = re.search(r"dv-client-(\d+)-", room_name)
     client_id = int(match.group(1)) if match else 0
     client = await asyncio.to_thread(rag.get_client, client_id) if client_id else None
 
@@ -54,34 +111,134 @@ async def entrypoint(ctx: JobContext):
     bot_name = client["bot_name"] if client else "DeskVoice Assistant"
     goal = client["goal"] if client else "Help the caller and answer their questions."
     max_discount = client["max_discount"] if client else "0%"
+    pron_notes = (client["pronunciation_notes"] if client else "") or DEFAULT_PRONUNCIATION_NOTES
+    voice = (client["voice_name"] if client else "") or DEFAULT_VOICE
+    language = (client["language_code"] if client else "") or DEFAULT_LANGUAGE
+
+    pron_block = (
+        f"\nPronunciation rules (follow strictly):\n{pron_notes}\n"
+        if pron_notes
+        else "\nPronunciation rules: Speak with a natural Indian English / Hinglish cadence. Pronounce brand names carefully, speak money in full Indian words (e.g., 'two lakh fifty thousand rupees'), and read phone numbers digit by digit.\n"
+    )
 
     instructions = (
         f"You are {bot_name}, a warm, concise voice assistant calling on behalf of {biz_name}. "
-        f"Speak naturally in Hinglish (mixing simple Hindi and English the way Indian customers speak), "
-        f"matching the caller's language if they switch to English or Hindi. Keep replies short (1-3 sentences) "
-        f"so the conversation feels like a real phone call.\n\n"
+        f"Speak naturally in Hinglish (everyday Hindi mixed with simple English), matching the caller if they switch "
+        f"to English or Hindi. Keep replies short (1-3 sentences) like a real phone call, and stop talking right away "
+        f"when the caller interrupts.\n\n"
         f"Goal: {goal}\n"
         f"Discount guardrail: Never offer more than {max_discount} discount.\n"
-        f"Factual grounding: Whenever the caller asks about prices, packages, services, policies, or company details, "
-        f"always call the search_knowledge tool first. If the tool returns no match, say you will check with the team "
-        f"and ask for their name and phone number."
+        f"{pron_block}\n"
+        f"Factual grounding: Whenever the caller asks about services, pricing, packages, stats, warranty, process, "
+        f"or company details, call search_knowledge first using concise English keywords. "
+        f"Always prefer any [VERIFIED FAQ] entry over scraped webpage text. If nothing relevant is found, "
+        f"say you will confirm with the team and ask for their name and phone number."
     )
 
     model_kwargs = {
         "api_key": GEMINI_API_KEY,
-        "voice": GEMINI_VOICE,
+        "voice": voice,
+        "temperature": 0.6,
     }
     if GEMINI_LIVE_MODEL:
         model_kwargs["model"] = GEMINI_LIVE_MODEL
+    if language:
+        model_kwargs["language"] = language
+
+    active_model_label = GEMINI_LIVE_MODEL or "plugin-default"
+    logger.info(
+        "[CALL] room=%s client_id=%s biz=%r model=%s voice=%s lang=%s",
+        room_name, client_id, biz_name, active_model_label, voice, language or "auto",
+    )
 
     session = AgentSession(llm=google.realtime.RealtimeModel(**model_kwargs))
+    transcript_lines: list[str] = []
+    usage_box: dict = {"usage": None}
+    caller_name_box: dict = {"name": "Guest"}
+
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev):
+        logger.info("[AGENT_STATE] %s -> %s", ev.old_state, ev.new_state)
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev):
+        logger.info("[USER_STATE] %s -> %s", ev.old_state, ev.new_state)
+
+    @session.on("user_input_transcribed")
+    def _on_user_text(ev):
+        if getattr(ev, "is_final", False):
+            logger.info("[USER] %s", ev.transcript)
+
+    @session.on("conversation_item_added")
+    def _on_item(ev):
+        item = getattr(ev, "item", None)
+        if item is not None:
+            role = str(getattr(item, "role", "?"))
+            txt = str(getattr(item, "text_content", "") or "").strip()
+            if txt:
+                transcript_lines.append(f"{role.upper()}: {txt}")
+                logger.info("[MSG] role=%s text=%s", role, txt)
+
+    try:
+        @session.on("session_usage_updated")
+        def _on_usage(ev):
+            usage_box["usage"] = getattr(ev, "usage", None)
+    except Exception:
+        logger.info("[USAGE] session_usage_updated unavailable on this SDK version")
+
+    async def _save_log():
+        try:
+            dur = int(time.monotonic() - started_at)
+            for p in ctx.room.remote_participants.values():
+                if p.identity:
+                    caller_name_box["name"] = p.identity
+                    break
+
+            u_obj = usage_box["usage"] or getattr(session, "usage", None)
+            in_text = in_cached = in_audio = out_text = out_audio = tot_in = tot_out = 0
+            if u_obj is not None:
+                for mu in (getattr(u_obj, "model_usage", None) or []):
+                    in_text += int(getattr(mu, "input_text_tokens", 0) or 0)
+                    in_cached += int(getattr(mu, "input_cached_tokens", 0) or 0)
+                    in_audio += int(getattr(mu, "input_audio_tokens", 0) or 0)
+                    out_text += int(getattr(mu, "output_text_tokens", 0) or 0)
+                    out_audio += int(getattr(mu, "output_audio_tokens", 0) or 0)
+                    tot_in += int(getattr(mu, "input_tokens", 0) or 0)
+                    tot_out += int(getattr(mu, "output_tokens", 0) or 0)
+
+            est_usd = _estimate_llm_cost(dur, in_text, in_audio, out_text, out_audio, tot_in, tot_out)
+            await asyncio.to_thread(
+                rag.save_call_log,
+                client_id,
+                room_name,
+                caller_name_box["name"],
+                active_model_label,
+                dur,
+                in_text,
+                in_cached,
+                in_audio,
+                out_text,
+                out_audio,
+                est_usd,
+                "\n".join(transcript_lines),
+            )
+            logger.info("[CALL_SAVED] room=%s dur=%ss est_usd=$%.5f", room_name, dur, est_usd)
+        except Exception:
+            logger.exception("[CALL_SAVED] failed")
+
+    ctx.add_shutdown_callback(_save_log)
+
     await session.start(
         room=ctx.room,
         agent=ClientAssistant(client_id=client_id, instructions=instructions),
     )
-    await session.generate_reply(
-        instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
-    )
+
+    try:
+        await session.generate_reply(
+            instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
+        )
+    except Exception:
+        logger.exception("[GREETING] generate_reply failed — waiting for caller to speak instead")
 
 
 if __name__ == "__main__":
