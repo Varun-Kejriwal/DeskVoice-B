@@ -4,6 +4,8 @@ import os
 import re
 import time
 
+from google.genai import types
+from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -17,11 +19,8 @@ from livekit.plugins import google
 
 import rag
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-)
 logger = logging.getLogger("deskvoice-agent")
+logger.setLevel(logging.INFO)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "").strip()
@@ -29,7 +28,6 @@ DEFAULT_VOICE = os.getenv("GEMINI_VOICE", "Aoede").strip()
 DEFAULT_LANGUAGE = os.getenv("GEMINI_LANGUAGE", "").strip()
 DEFAULT_PRONUNCIATION_NOTES = os.getenv("PRONUNCIATION_NOTES", "").strip()
 
-# Paid-tier list rates ($ per 1M tokens) for gemini-live-1 / gemini-4-live / gemini-3.8-live (Dec 2026)
 RATE_TEXT_IN = 0.75
 RATE_AUDIO_IN = 3.00
 RATE_TEXT_OUT = 4.50
@@ -54,7 +52,6 @@ def _estimate_llm_cost(
         ) / 1_000_000.0
     if total_in or total_out:
         return ((total_in * RATE_AUDIO_IN) + (total_out * RATE_AUDIO_OUT)) / 1_000_000.0
-    # Fallback upper-range estimate if plugin omits token counters: $0.005/min in + 45% * $0.018/min out
     mins = max(0.0, duration_sec / 60.0)
     return mins * (0.005 + 0.45 * 0.018)
 
@@ -100,6 +97,28 @@ server = AgentServer()
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext):
+    @ctx.room.on("participant_connected")
+    def _on_participant(p):
+        logger.info("[ROOM] participant_connected identity=%s", getattr(p, "identity", "?"))
+
+    @ctx.room.on("track_subscribed")
+    def _on_track_sub(track, pub, participant):
+        kind = "AUDIO" if track.kind == rtc.TrackKind.KIND_AUDIO else str(track.kind)
+        logger.info(
+            "[ROOM] track_subscribed kind=%s from=%s muted=%s",
+            kind,
+            getattr(participant, "identity", "?"),
+            getattr(track, "muted", "?"),
+        )
+
+    @ctx.room.on("track_muted")
+    def _on_track_muted(participant, pub):
+        logger.info("[ROOM] track_muted from=%s kind=%s", getattr(participant, "identity", "?"), getattr(pub, "kind", "?"))
+
+    @ctx.room.on("track_unmuted")
+    def _on_track_unmuted(participant, pub):
+        logger.info("[ROOM] track_unmuted from=%s kind=%s", getattr(participant, "identity", "?"), getattr(pub, "kind", "?"))
+
     await ctx.connect()
     started_at = time.monotonic()
     room_name = ctx.room.name or ""
@@ -118,7 +137,7 @@ async def entrypoint(ctx: JobContext):
     pron_block = (
         f"\nPronunciation rules (follow strictly):\n{pron_notes}\n"
         if pron_notes
-        else "\nPronunciation rules: Speak with a natural Indian English / Hinglish cadence. Pronounce brand names carefully, speak money in full Indian words (e.g., 'two lakh fifty thousand rupees'), and read phone numbers digit by digit.\n"
+        else "\nPronunciation rules: Speak with a natural Indian English / Hinglish cadence. Pronounce brand names carefully, speak money in full Indian words, and read phone numbers digit by digit.\n"
     )
 
     instructions = (
@@ -139,6 +158,7 @@ async def entrypoint(ctx: JobContext):
         "api_key": GEMINI_API_KEY,
         "voice": voice,
         "temperature": 0.6,
+        "input_audio_transcription": types.AudioTranscriptionConfig(),
     }
     if GEMINI_LIVE_MODEL:
         model_kwargs["model"] = GEMINI_LIVE_MODEL
@@ -156,6 +176,22 @@ async def entrypoint(ctx: JobContext):
     usage_box: dict = {"usage": None}
     caller_name_box: dict = {"name": "Guest"}
 
+    @session.on("error")
+    def _on_error(ev):
+        logger.error(
+            "[SESSION_ERROR] source=%s error=%r",
+            getattr(ev, "source", "?"),
+            getattr(ev, "error", ev),
+        )
+
+    @session.on("close")
+    def _on_close(ev):
+        logger.warning(
+            "[SESSION_CLOSE] reason=%s error=%r",
+            getattr(ev, "reason", "?"),
+            getattr(ev, "error", None),
+        )
+
     @session.on("agent_state_changed")
     def _on_agent_state(ev):
         logger.info("[AGENT_STATE] %s -> %s", ev.old_state, ev.new_state)
@@ -166,8 +202,7 @@ async def entrypoint(ctx: JobContext):
 
     @session.on("user_input_transcribed")
     def _on_user_text(ev):
-        if getattr(ev, "is_final", False):
-            logger.info("[USER] %s", ev.transcript)
+        logger.info("[USER_STT final=%s] %s", getattr(ev, "is_final", False), ev.transcript)
 
     @session.on("conversation_item_added")
     def _on_item(ev):
@@ -184,7 +219,7 @@ async def entrypoint(ctx: JobContext):
         def _on_usage(ev):
             usage_box["usage"] = getattr(ev, "usage", None)
     except Exception:
-        logger.info("[USAGE] session_usage_updated unavailable on this SDK version")
+        pass
 
     async def _save_log():
         try:
