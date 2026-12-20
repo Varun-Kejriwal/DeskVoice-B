@@ -12,8 +12,10 @@ from livekit.agents import (
     AgentSession,
     JobContext,
     RunContext,
+    TurnHandlingOptions,
     cli,
     function_tool,
+    inference,
 )
 from livekit.plugins import google
 
@@ -211,6 +213,9 @@ async def entrypoint(ctx: JobContext):
         "voice": voice,
         "temperature": 0.6,
         "input_audio_transcription": types.AudioTranscriptionConfig(),
+        "realtime_input_config": types.RealtimeInputConfig(
+            automatic_activity_detection=types.AutomaticActivityDetection(disabled=True),
+        ),
     }
     if GEMINI_LIVE_MODEL:
         model_kwargs["model"] = GEMINI_LIVE_MODEL
@@ -225,9 +230,9 @@ async def entrypoint(ctx: JobContext):
 
     session = AgentSession(
         llm=google.realtime.RealtimeModel(**model_kwargs),
-        turn_handling={
-            "interruption": {"enabled": True, "min_duration": 0.15},
-        },
+        turn_handling=TurnHandlingOptions(
+            turn_detection=inference.TurnDetector(),
+        ),
     )
     transcript_lines: list[str] = []
     usage_box: dict = {"usage": None}
