@@ -27,8 +27,8 @@ GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "").strip()
 DEFAULT_VOICE = os.getenv("GEMINI_VOICE", "Aoede").strip()
 DEFAULT_LANGUAGE = os.getenv("GEMINI_LANGUAGE", "").strip()
 DEFAULT_PRONUNCIATION_NOTES = os.getenv("PRONUNCIATION_NOTES", "").strip()
-# Defaults off to avoid startup generate_reply timeout on Gemini Live; set to 1 to re-enable later
-ENABLE_AUTO_GREETING = os.getenv("ENABLE_AUTO_GREETING", "0").strip() == "1"
+# Defaults on so the agent greets the caller first (human-like). Set ENABLE_AUTO_GREETING=0 to disable.
+ENABLE_AUTO_GREETING = os.getenv("ENABLE_AUTO_GREETING", "1").strip() == "1"
 
 # Paid-tier reference rates ($ per 1M tokens)
 RATE_TEXT_IN = 0.75
@@ -98,7 +98,7 @@ class ClientAssistant(Agent):
 server = AgentServer()
 
 
-@server.rtc_session()
+@server.rtc_session(agent_name="deskvoice-agent")
 async def entrypoint(ctx: JobContext):
     caller_name_box: dict = {"name": "Guest"}
     bg_tasks: set[asyncio.Task] = set()
@@ -223,7 +223,12 @@ async def entrypoint(ctx: JobContext):
         room_name, client_id, biz_name, active_model_label, voice, language or "auto", ENABLE_AUTO_GREETING,
     )
 
-    session = AgentSession(llm=google.realtime.RealtimeModel(**model_kwargs))
+    session = AgentSession(
+        llm=google.realtime.RealtimeModel(**model_kwargs),
+        turn_handling={
+            "interruption": {"enabled": True, "min_duration": 0.15},
+        },
+    )
     transcript_lines: list[str] = []
     usage_box: dict = {"usage": None}
 
@@ -317,10 +322,18 @@ async def entrypoint(ctx: JobContext):
     )
 
     if ENABLE_AUTO_GREETING:
-        await asyncio.sleep(1.0)
+        # Wait briefly for the caller to join so the greeting is not lost.
+        for _ in range(15):
+            if ctx.room.remote_participants:
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
         try:
-            await session.generate_reply(
-                instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
+            await asyncio.wait_for(
+                session.generate_reply(
+                    instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
+                ),
+                timeout=8.0,
             )
         except Exception:
             logger.exception("[GREETING] generate_reply failed — waiting for caller to speak instead")

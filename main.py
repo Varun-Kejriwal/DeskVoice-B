@@ -1,3 +1,4 @@
+import asyncio
 import html
 import json
 import os
@@ -24,7 +25,7 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 CHATWOOT_URL = os.getenv("CHATWOOT_URL", "https://dv.getaxonic.com").rstrip("/")
 USD_INR_RATE = float(os.getenv("USD_INR_RATE", "92.35"))
 
-VOICE_OPTIONS = ["", "Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"]
+VOICE_OPTIONS = ["", "Fola", "Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"]
 
 
 def require_admin(credentials: HTTPBasicCredentials = Depends(security)):
@@ -488,13 +489,24 @@ async def add_knowledge_route(
 
 
 @app.get("/api/token")
-def get_livekit_token(client_id: int = 0, name: str = "Guest"):
+async def get_livekit_token(client_id: int = 0, name: str = "Guest"):
     room = f"dv-client-{client_id}-{uuid.uuid4().hex[:8]}"
     token = (
         api.AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
         .with_identity(f"{name}-{uuid.uuid4().hex[:4]}")
         .with_grants(api.VideoGrants(room_join=True, room=room))
     )
+    # Explicitly dispatch the agent worker into this room so it joins even in
+    # production mode (where automatic dispatch rules may not be configured).
+    try:
+        async with api.LiveKitAPI() as lkapi:
+            await lkapi.agent_dispatch.create_dispatch(
+                api.CreateAgentDispatchRequest(agent_name="deskvoice-agent", room=room)
+            )
+    except Exception as e:
+        # Do not block the demo if dispatch fails; the worker may still join via
+        # an automatic dispatch rule.
+        print(f"Agent dispatch failed for room {room}: {e}")
     return {"token": token.to_jwt(), "url": LIVEKIT_URL, "room": room}
 
 
@@ -742,7 +754,6 @@ def demo_page(client_id: Optional[int] = None):
                 noiseSuppression: true,
                 autoGainControl: true,
               }});
-              await startMicMeter();
 
               callStart = Date.now();
               document.getElementById('timer').textContent = '00:00';
@@ -755,7 +766,6 @@ def demo_page(client_id: Optional[int] = None):
               document.getElementById('startBtn').style.display = 'none';
               document.getElementById('muteBtn').style.display = 'inline-block';
               document.getElementById('stopBtn').style.display = 'inline-block';
-              document.getElementById('textTestRow').style.display = 'flex';
 
               joinCheckId = setTimeout(() => {{
                 if (room && room.remoteParticipants.size === 0) {{
@@ -769,65 +779,6 @@ def demo_page(client_id: Optional[int] = None):
               }}
               setStatus('Error: ' + err.message, 'error');
               setDiag('Check HTTPS URL, mic permission, or browser console.');
-              resetUI();
-              console.error(err);
-            }}
-          }}
-
-
-                
-
-              room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {{
-                if (track.kind === LivekitClient.Track.Kind.Audio) {{
-                  const el = track.attach();
-                  el.autoplay = true;
-                  document.getElementById('audioContainer').appendChild(el);
-                  setDiag('Agent audio connected — room: ' + data.room);
-                }}
-              }});
-
-              room.on(LivekitClient.RoomEvent.ActiveSpeakersChanged, (speakers) => {{
-                const agentSpeaking = speakers.some(s => s.identity !== localIdentity);
-                const userSpeaking = speakers.some(s => s.identity === localIdentity);
-                if (agentSpeaking) setStatus('AI is speaking...', 'speaking');
-                else if (userSpeaking) setStatus('Listening to you...', 'listening');
-                else setStatus(isMuted ? 'Mic muted' : 'Connected — speak now', isMuted ? '' : 'listening');
-              }});
-
-              room.on(LivekitClient.RoomEvent.Disconnected, () => {{
-                setStatus('Call ended — log & cost saved to /admin', '');
-                resetUI();
-              }});
-
-              await room.connect(data.url, data.token);
-              localIdentity = room.localParticipant.identity;
-              await room.startAudio();
-              await room.localParticipant.setMicrophoneEnabled(true, {{
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              }});
-
-              callStart = Date.now();
-              document.getElementById('timer').textContent = '00:00';
-              timerId = setInterval(() => {{
-                document.getElementById('timer').textContent = formatTime(Math.floor((Date.now() - callStart) / 1000));
-              }}, 1000);
-
-              setStatus('Connected — speak now', 'listening');
-              setDiag('Mic active (echo cancel ON) | Waiting for agent in ' + data.room + '...');
-              document.getElementById('startBtn').style.display = 'none';
-              document.getElementById('muteBtn').style.display = 'inline-block';
-              document.getElementById('stopBtn').style.display = 'inline-block';
-
-              joinCheckId = setTimeout(() => {{
-                if (room && room.remoteParticipants.size === 0) {{
-                  setDiag('Warning: AI worker did not join after 6s — check Coolify Runtime Logs.');
-                }}
-              }}, 6000);
-            }} catch (err) {{
-              setStatus('Error: ' + err.message, 'error');
-              setDiag('Check mic permission or browser console.');
               resetUI();
               console.error(err);
             }}
