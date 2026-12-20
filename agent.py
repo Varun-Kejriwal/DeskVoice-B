@@ -251,6 +251,7 @@ async def entrypoint(ctx: JobContext):
 
     # Silence watchdog: if the user goes silent for too long, prompt the agent to continue.
     silence_task: dict = {"task": None}
+    agent_speaking: dict = {"value": False}
 
     def _cancel_silence_watchdog():
         t = silence_task["task"]
@@ -284,13 +285,26 @@ async def entrypoint(ctx: JobContext):
         bg_tasks.add(silence_task["task"])
         silence_task["task"].add_done_callback(bg_tasks.discard)
 
+    @session.on("agent_state_changed")
+    def _on_agent_state_watchdog(ev):
+        new_state = str(getattr(ev, "new_state", "")).lower()
+        if "speaking" in new_state:
+            agent_speaking["value"] = True
+            _cancel_silence_watchdog()
+        else:
+            agent_speaking["value"] = False
+            # Agent finished speaking — start silence watchdog if user is not speaking.
+            _start_silence_watchdog()
+
     @session.on("user_state_changed")
     def _on_user_state_watchdog(ev):
         new_state = str(getattr(ev, "new_state", "")).lower()
         if "speaking" in new_state:
             _cancel_silence_watchdog()
         else:
-            _start_silence_watchdog()
+            # User stopped speaking — but only start watchdog if agent is not speaking.
+            if not agent_speaking["value"]:
+                _start_silence_watchdog()
 
     @session.on("error")
     def _on_error(ev):
