@@ -197,7 +197,7 @@ async def entrypoint(ctx: JobContext):
     instructions = (
         f"You are {bot_name}, a warm, concise voice assistant calling on behalf of {biz_name}. "
         f"Speak naturally in Hinglish (everyday Hindi mixed with simple English), matching the caller if they switch "
-        f"to English or Hindi. Keep replies short (1-3 sentences) like a real phone call, and stop talking right away "
+        f"to English or Hindi. Keep replies short (1-2 sentences) like a real phone call, and stop talking right away "
         f"when the caller interrupts.\n\n"
         f"Goal: {goal}\n"
         f"Discount guardrail: Never offer more than {max_discount} discount.\n"
@@ -205,7 +205,13 @@ async def entrypoint(ctx: JobContext):
         f"Factual grounding: Whenever the caller asks about services, pricing, packages, stats, warranty, process, "
         f"or company details, call search_knowledge first using concise English keywords. "
         f"Always prefer any [VERIFIED FAQ] entry over scraped webpage text. If nothing relevant is found, "
-        f"say you will confirm with the team and ask for their name and phone number."
+        f"say you will confirm with the team and ask for their name and phone number.\n\n"
+        f"CONVERSATION LEADERSHIP: You are leading this call toward the goal above. "
+        f"After answering any question, immediately ask a follow-up question to move the conversation forward. "
+        f"If the caller goes silent for more than 2 seconds, proactively continue: summarize what you said, "
+        f"ask if they have any questions, or guide them toward the next step (booking, contact info, etc.). "
+        f"Never stay silent. Always keep the conversation moving toward closing. "
+        f"Your job is to qualify the lead and move them toward the goal — do not wait passively."
     )
 
     model_kwargs = {
@@ -214,7 +220,11 @@ async def entrypoint(ctx: JobContext):
         "temperature": 0.6,
         "input_audio_transcription": types.AudioTranscriptionConfig(),
         "realtime_input_config": types.RealtimeInputConfig(
-            automatic_activity_detection=types.AutomaticActivityDetection(disabled=True),
+            automatic_activity_detection=types.AutomaticActivityDetection(
+                disabled=False,
+                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                silence_duration_ms=200,
+            ),
         ),
     }
     if GEMINI_LIVE_MODEL:
@@ -231,8 +241,8 @@ async def entrypoint(ctx: JobContext):
     session = AgentSession(
         llm=google.realtime.RealtimeModel(**model_kwargs),
         turn_handling=TurnHandlingOptions(
-            turn_detection=inference.TurnDetector(),
-            interruption={"enabled": True, "min_duration": 0.15},
+            turn_detection="realtime_llm",
+            interruption={"enabled": True, "min_duration": 0.05},
         ),
         vad=silero.VAD.load(),
     )
@@ -334,13 +344,14 @@ async def entrypoint(ctx: JobContext):
             if ctx.room.remote_participants:
                 break
             await asyncio.sleep(0.1)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.1)
         try:
             await asyncio.wait_for(
                 session.generate_reply(
-                    instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name} and ask how you can help."
+                    instructions=f"Greet the caller warmly in 1 short Hinglish sentence as {bot_name} from {biz_name}, "
+                    f"then immediately ask a question that moves toward the goal: {goal}"
                 ),
-                timeout=8.0,
+                timeout=5.0,
             )
         except Exception:
             logger.exception("[GREETING] generate_reply failed — waiting for caller to speak instead")
