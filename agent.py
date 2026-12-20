@@ -16,7 +16,7 @@ from livekit.agents import (
     cli,
     function_tool,
 )
-from livekit.plugins import google
+from livekit.plugins import google, silero
 
 import rag
 
@@ -212,9 +212,6 @@ async def entrypoint(ctx: JobContext):
         f"say you will confirm with the team and ask for their name and phone number.\n\n"
         f"CONVERSATION LEADERSHIP: You are leading this call toward the goal above. "
         f"After answering any question, immediately ask a follow-up question to move the conversation forward. "
-        f"If the caller goes silent for more than 2 seconds, proactively continue: summarize what you said, "
-        f"ask if they have any questions, or guide them toward the next step (booking, contact info, etc.). "
-        f"Never stay silent. Always keep the conversation moving toward closing. "
         f"Your job is to qualify the lead and move them toward the goal — do not wait passively."
     )
 
@@ -222,6 +219,7 @@ async def entrypoint(ctx: JobContext):
         "api_key": GEMINI_API_KEY,
         "voice": voice,
         "temperature": 0.6,
+        "thinking_config": types.ThinkingConfig(thinking_budget=0),
                 "realtime_input_config": types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
                 disabled=False,
@@ -243,9 +241,10 @@ async def entrypoint(ctx: JobContext):
 
     session = AgentSession(
         llm=google.realtime.RealtimeModel(**model_kwargs),
+        vad=silero.VAD.load(),
         turn_handling=TurnHandlingOptions(
             turn_detection="realtime_llm",
-            interruption={"enabled": True, "min_duration": 0.35, "resume_false_interruption": True},
+            interruption={"enabled": True, "min_duration": 0.8, "resume_false_interruption": True},
             preemptive_generation={"enabled": PREEMPTIVE_GENERATION, "preemptive_tts": True},
         ),
     )

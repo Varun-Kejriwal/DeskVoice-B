@@ -51,6 +51,15 @@ def startup():
         pass
 
 
+@app.get("/health")
+def health():
+    return {
+        "ok": bool(LIVEKIT_API_KEY and LIVEKIT_API_SECRET and GEMINI_API_KEY),
+        "livekit": bool(LIVEKIT_API_KEY and LIVEKIT_API_SECRET),
+        "gemini": bool(GEMINI_API_KEY),
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     try:
@@ -731,7 +740,26 @@ def demo_page(client_id: Optional[int] = None):
                   el.playsInline = true;
                   el.muted = false;
                   document.getElementById('audioContainer').appendChild(el);
+                  el.play().catch((err) => {{
+                    console.warn('Audio play blocked:', err);
+                    setDiag('Audio blocked by browser — click anywhere on the page to unmute.');
+                  }});
                   setDiag('Agent audio connected — room: ' + data.room);
+                }}
+              }});
+
+              room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track) => {{
+                track.detach().forEach((el) => el.remove());
+              }});
+
+              room.on(LivekitClient.RoomEvent.AudioPlaybackStatusChanged, () => {{
+                if (!room.canPlaybackAudio) {{
+                  setDiag('Browser paused audio playback — click anywhere to resume AI voice.');
+                  const unlock = () => {{
+                    room.startAudio().catch(() => {{}});
+                    document.removeEventListener('click', unlock);
+                  }};
+                  document.addEventListener('click', unlock, {{ once: true }});
                 }}
               }});
 
