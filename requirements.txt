@@ -3,6 +3,7 @@ uvicorn[standard]
 psycopg2-binary
 livekit-api
 livekit-agents[google]>=1.4
+livekit-plugins-silero
 google-genai
 pypdf
 beautifulsoup4

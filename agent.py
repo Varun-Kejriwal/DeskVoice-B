@@ -17,7 +17,7 @@ from livekit.agents import (
     function_tool,
     inference,
 )
-from livekit.plugins import google
+from livekit.plugins import google, silero
 
 import rag
 
@@ -233,6 +233,7 @@ async def entrypoint(ctx: JobContext):
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(),
         ),
+        vad=silero.VAD.load(),
     )
     transcript_lines: list[str] = []
     usage_box: dict = {"usage": None}
