@@ -25,7 +25,7 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 CHATWOOT_URL = os.getenv("CHATWOOT_URL", "https://dv.getaxonic.com").rstrip("/")
 USD_INR_RATE = float(os.getenv("USD_INR_RATE", "92.35"))
 
-VOICE_OPTIONS = ["", "Fola", "Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"]
+VOICE_OPTIONS = ["", "Aoede", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Zephyr"]
 
 
 def require_admin(credentials: HTTPBasicCredentials = Depends(security)):
