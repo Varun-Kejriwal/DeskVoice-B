@@ -16,7 +16,7 @@ from livekit.agents import (
     cli,
     function_tool,
 )
-from livekit.plugins import google, silero
+from livekit.plugins import google
 
 import rag
 
@@ -262,11 +262,9 @@ async def entrypoint(ctx: JobContext):
 
     session = AgentSession(
         llm=google.realtime.RealtimeModel(**model_kwargs),
-        vad=silero.VAD.load(),
         turn_handling=TurnHandlingOptions(
             turn_detection="realtime_llm",
-            interruption={"enabled": True, "min_duration": 0.8, "resume_false_interruption": True},
-            preemptive_generation={"enabled": PREEMPTIVE_GENERATION, "preemptive_tts": True},
+            interruption={"enabled": True, "min_duration": 0.5},
         ),
     )
     transcript_lines: list[str] = []
