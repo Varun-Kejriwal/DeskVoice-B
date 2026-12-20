@@ -232,6 +232,7 @@ async def entrypoint(ctx: JobContext):
         llm=google.realtime.RealtimeModel(**model_kwargs),
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(),
+            interruption={"enabled": True, "min_duration": 0.15},
         ),
         vad=silero.VAD.load(),
     )
