@@ -249,6 +249,49 @@ async def entrypoint(ctx: JobContext):
     transcript_lines: list[str] = []
     usage_box: dict = {"usage": None}
 
+    # Silence watchdog: if the user goes silent for too long, prompt the agent to continue.
+    silence_task: dict = {"task": None}
+
+    def _cancel_silence_watchdog():
+        t = silence_task["task"]
+        if t is not None and not t.done():
+            t.cancel()
+        silence_task["task"] = None
+
+    async def _silence_watchdog():
+        try:
+            await asyncio.sleep(3.0)
+            # User has been silent for 3s — prompt the agent to continue.
+            logger.info("[SILENCE] User silent 3s — prompting agent to continue")
+            try:
+                await asyncio.wait_for(
+                    session.generate_reply(
+                        instructions=f"The caller has been silent. Continue the conversation toward the goal: {goal}. "
+                        f"Ask a follow-up question or guide them to the next step. Keep it to 1 short sentence."
+                    ),
+                    timeout=5.0,
+                )
+            except Exception:
+                logger.exception("[SILENCE] generate_reply failed")
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("[SILENCE] watchdog error")
+
+    def _start_silence_watchdog():
+        _cancel_silence_watchdog()
+        silence_task["task"] = asyncio.create_task(_silence_watchdog())
+        bg_tasks.add(silence_task["task"])
+        silence_task["task"].add_done_callback(bg_tasks.discard)
+
+    @session.on("user_state_changed")
+    def _on_user_state_watchdog(ev):
+        new_state = str(getattr(ev, "new_state", "")).lower()
+        if "speaking" in new_state:
+            _cancel_silence_watchdog()
+        else:
+            _start_silence_watchdog()
+
     @session.on("error")
     def _on_error(ev):
         logger.error(
