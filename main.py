@@ -703,7 +703,7 @@ def demo_page(client_id: Optional[int] = None):
               if (!res.ok) throw new Error('Token HTTP ' + res.status);
               const data = await res.json();
 
-              room = new LivekitClient.Room({{ adaptiveStream: true }});
+                             room = new LivekitClient.Room({{ adaptiveStream: true, dynacast: true }});
 
               room.registerTextStreamHandler('lk.transcription', async (reader, participantInfo) => {{
                 try {{
@@ -728,9 +728,26 @@ def demo_page(client_id: Optional[int] = None):
                 if (track.kind === LivekitClient.Track.Kind.Audio) {{
                   const el = track.attach();
                   el.autoplay = true;
+                  el.playsInline = true;
+                  el.muted = false;
                   document.getElementById('audioContainer').appendChild(el);
                   setDiag('Agent audio connected — room: ' + data.room);
                 }}
+              }});
+
+              room.on(LivekitClient.RoomEvent.Reconnecting, () => {{
+                setDiag('Reconnecting to call...');
+                setStatus('Reconnecting...', '');
+              }});
+
+              room.on(LivekitClient.RoomEvent.Reconnected, () => {{
+                setDiag('Reconnected — room: ' + data.room);
+                setStatus('Connected — speak now', 'listening');
+              }});
+
+              room.on(LivekitClient.RoomEvent.ConnectionQualityChanged, (quality, participant) => {{
+                if (participant && participant.identity === localIdentity) return;
+                setDiag('Agent link quality: ' + quality);
               }});
 
               room.on(LivekitClient.RoomEvent.ActiveSpeakersChanged, (speakers) => {{
@@ -771,7 +788,7 @@ def demo_page(client_id: Optional[int] = None):
                 if (room && room.remoteParticipants.size === 0) {{
                   setDiag('Warning: AI worker did not join after 6s — check Coolify Runtime Logs.');
                 }}
-              }}, 6000);
+              }}, 4000);
             }} catch (err) {{
               if (room) {{
                 try {{ await room.disconnect(); }} catch (_) {{}}
