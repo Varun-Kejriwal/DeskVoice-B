@@ -198,6 +198,25 @@ async def entrypoint(ctx: JobContext):
         else "\nPronunciation rules: Speak with a natural Indian English / Hinglish cadence. Pronounce brand names carefully, speak money in full Indian words, and read phone numbers digit by digit.\n"
     )
 
+    faq_block = ""
+    if client_id:
+        try:
+            faqs = await asyncio.to_thread(rag.list_faqs, client_id)
+            if faqs:
+                lines = [f"- Q: {f['question']} | A: {f['answer']}" for f in faqs[:15]]
+                faq_block = "\n\nVerified FAQs (use these directly without calling any tool):\n" + "\n".join(lines)
+        except Exception:
+            logger.exception("[INIT] Failed to preload FAQs")
+
+        try:
+            kb = await asyncio.to_thread(rag.search_hybrid, client_id, f"{biz_name} {goal}", 0, 6, False, "voice")
+            chunks = kb.get("chunks") or []
+            if chunks:
+                c_lines = [f"- {c['content'][:400]}" for c in chunks]
+                faq_block += "\n\nBusiness Knowledge (use directly without calling any tool):\n" + "\n".join(c_lines)
+        except Exception:
+            logger.exception("[INIT] Failed to preload chunks")
+
     instructions = (
         f"You are {bot_name}, a warm, concise voice assistant calling on behalf of {biz_name}. "
         f"Speak naturally in Hinglish (everyday Hindi mixed with simple English), matching the caller if they switch "
@@ -205,9 +224,11 @@ async def entrypoint(ctx: JobContext):
         f"when the caller interrupts.\n\n"
         f"Goal: {goal}\n"
         f"Discount guardrail: Never offer more than {max_discount} discount.\n"
-        f"{pron_block}\n"
-        f"Factual grounding: Whenever the caller asks about services, pricing, packages, stats, warranty, process, "
-        f"or company details, call search_knowledge first using concise English keywords. "
+        f"{pron_block}"
+        f"{faq_block}\n\n"
+        f"Factual grounding: Answer directly from the Verified FAQs above whenever possible. "
+        f"Only if the caller asks for something NOT covered above, first say a brief natural filler like "
+        f"\"Hmm, ek second, let me check that...\" and then call search_knowledge with concise English keywords. "
         f"Always prefer any [VERIFIED FAQ] entry over scraped webpage text. If nothing relevant is found, "
         f"say you will confirm with the team and ask for their name and phone number.\n\n"
         f"CONVERSATION LEADERSHIP: You are leading this call toward the goal above. "
@@ -223,7 +244,8 @@ async def entrypoint(ctx: JobContext):
         "realtime_input_config": types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
                 disabled=False,
-                silence_duration_ms=800,
+                prefix_padding_ms=100,
+                silence_duration_ms=300,
             ),
         ),
     }
