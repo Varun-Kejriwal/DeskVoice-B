@@ -73,7 +73,10 @@ class ClientAssistant(Agent):
         if not self.client_id:
             return "No client knowledge base attached."
         try:
-            res = await asyncio.to_thread(rag.search_hybrid, self.client_id, query, 2, 1, True, "voice")
+            res = await asyncio.wait_for(
+                asyncio.to_thread(rag.search_hybrid, self.client_id, query, 2, 1, True, "voice"),
+                timeout=2.0,
+            )
         except Exception as e:
             logger.exception("[TOOL] RAG lookup failed")
             return f"Knowledge lookup error: {e}"
