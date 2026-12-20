@@ -220,10 +220,9 @@ async def entrypoint(ctx: JobContext):
         "voice": voice,
         "temperature": 0.6,
         "thinking_config": types.ThinkingConfig(thinking_budget=0),
-                "realtime_input_config": types.RealtimeInputConfig(
+        "realtime_input_config": types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
                 disabled=False,
-                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_MEDIUM,
                 silence_duration_ms=800,
             ),
         ),
