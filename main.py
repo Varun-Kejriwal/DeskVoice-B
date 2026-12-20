@@ -703,7 +703,7 @@ def demo_page(client_id: Optional[int] = None):
               if (!res.ok) throw new Error('Token HTTP ' + res.status);
               const data = await res.json();
 
-                             room = new LivekitClient.Room({{ adaptiveStream: true, dynacast: true }});
+                             room = new LivekitClient.Room({{ adaptiveStream: true, dynacast: true, rtcConfig: {{ iceTransportPolicy: 'all' }} }});
 
               room.registerTextStreamHandler('lk.transcription', async (reader, participantInfo) => {{
                 try {{
@@ -786,7 +786,7 @@ def demo_page(client_id: Optional[int] = None):
 
               joinCheckId = setTimeout(() => {{
                 if (room && room.remoteParticipants.size === 0) {{
-                  setDiag('Warning: AI worker did not join after 6s — check Coolify Runtime Logs.');
+                  setDiag('Warning: AI worker did not join after 4s — check Coolify Runtime Logs.');
                 }}
               }}, 4000);
             }} catch (err) {{

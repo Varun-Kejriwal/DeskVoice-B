@@ -225,8 +225,8 @@ async def entrypoint(ctx: JobContext):
                 "realtime_input_config": types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(
                 disabled=False,
-                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
-                silence_duration_ms=400,
+                end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_MEDIUM,
+                silence_duration_ms=800,
             ),
         ),
     }
@@ -245,7 +245,8 @@ async def entrypoint(ctx: JobContext):
         llm=google.realtime.RealtimeModel(**model_kwargs),
         turn_handling=TurnHandlingOptions(
             turn_detection="realtime_llm",
-            interruption={"enabled": True, "min_duration": 0.15},
+            interruption={"enabled": True, "min_duration": 0.35, "resume_false_interruption": True},
+            preemptive_generation={"enabled": PREEMPTIVE_GENERATION, "preemptive_tts": True},
         ),
     )
     transcript_lines: list[str] = []
@@ -263,9 +264,11 @@ async def entrypoint(ctx: JobContext):
 
     async def _silence_watchdog():
         try:
-            await asyncio.sleep(3.0)
-            # User has been silent for 3s — prompt the agent to continue.
-            logger.info("[SILENCE] User silent 3s — prompting agent to continue")
+            await asyncio.sleep(6.0)
+            # User has been silent for 6s — prompt the agent to continue.
+            if agent_speaking["value"]:
+                return
+            logger.info("[SILENCE] User silent 6s — prompting agent to continue")
             try:
                 await asyncio.wait_for(
                     session.generate_reply(
