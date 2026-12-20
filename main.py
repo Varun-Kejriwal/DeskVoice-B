@@ -620,7 +620,7 @@ def demo_page(client_id: Optional[int] = None):
             <div id="audioContainer"></div>
           </div>
 
-          <div class="card">
+          <div class="card" style="display:none;" id="transcriptCard">
             <h3 style="margin:0 0 10px;font-size:15px;font-weight:600;">Live Transcript</h3>
             <div id="transcript"><div class="empty">Captions appear here during the call, and full logs + cost save to /admin when you hang up.</div></div>
           </div>
